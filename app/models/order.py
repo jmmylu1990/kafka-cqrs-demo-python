@@ -1,6 +1,7 @@
 from datetime import datetime
+from decimal import Decimal
 from enum import Enum
-from sqlalchemy import String, Integer, ForeignKey, DateTime, func
+from sqlalchemy import String, Integer, ForeignKey, DateTime, Numeric, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 from app.models.product import Product
@@ -47,6 +48,12 @@ class Order(Base):
     
     # 點單數量
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    
+    # 購買當下的商品單價快照 (避免日後商品調價導致歷史訂單金額對不起來，防禦性商用設計)
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    
+    # 購買當下的訂單總額快照 (單價 * 數量，採用 Numeric 類型避免浮點運算精確度流失)
+    total_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     
     # 點單來源渠道 (儲存為字串，方便未來動態擴充，限制長度 20)
     channel: Mapped[OrderChannel] = mapped_column(

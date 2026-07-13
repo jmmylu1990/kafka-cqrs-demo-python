@@ -55,6 +55,8 @@ async def test_create_order_with_relations(db_session: AsyncSession):
         order_sn="ORD-TEST-20260712-001",
         product_id=product.id,
         quantity=2,
+        price=Decimal("299.00"),
+        total_amount=Decimal("598.00"),
         channel=OrderChannel.WEB,
         status=OrderStatus.PENDING
     )
@@ -95,7 +97,9 @@ async def test_order_sn_uniqueness_idempotency(db_session: AsyncSession):
     order1 = Order(
         order_sn="ORD-DUPLICATE-SN-999",
         product_id=product.id,
-        quantity=1
+        quantity=1,
+        price=Decimal("299.00"),
+        total_amount=Decimal("299.00")
     )
     db_session.add(order1)
     await db_session.commit()
@@ -104,7 +108,9 @@ async def test_order_sn_uniqueness_idempotency(db_session: AsyncSession):
     order2 = Order(
         order_sn="ORD-DUPLICATE-SN-999",
         product_id=product.id,
-        quantity=1
+        quantity=1,
+        price=Decimal("299.00"),
+        total_amount=Decimal("299.00")
     )
     db_session.add(order2)
 
