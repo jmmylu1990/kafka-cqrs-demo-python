@@ -19,6 +19,14 @@ class Settings(BaseSettings):
     DATABASE_URL: str
     TEST_DATABASE_URL: str
     
+    # Redis 快取連線設定 (無預設值，用於原子庫存預扣)
+    REDIS_URL: str
+    
+    # Kafka 訊息佇列設定 (無預設值，用於非同步接單)
+    # Pydantic Settings 會自動將 JSON 格式的列表字串（如 '["localhost:9092"]') 解析為 list[str]
+    KAFKA_BOOTSTRAP_SERVERS: list[str]
+    KAFKA_TOPIC: str = "order_events"
+    
     # 設定檔加載行為配置
     model_config = SettingsConfigDict(
         env_file=".env",
