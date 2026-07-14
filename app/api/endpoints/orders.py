@@ -4,11 +4,11 @@ import logging
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.db.session import get_db_session
 from app.models.product import Product
-from app.models.order import OrderStatus
+from app.models.order import Order, OrderStatus
 from app.schemas.order import OrderCreate, OrderResponse
 from app.services.redis_service import redis_service
 from app.services.kafka_service import kafka_service
@@ -161,3 +161,75 @@ async def initialize_product_stock(
         "redis_key": redis_key,
         "stock": stock
     }
+
+@router.post(
+    "/{order_sn}/pay", 
+    response_model=OrderResponse, 
+    summary="模擬支付與釋放庫存 API"
+)
+async def pay_order(
+    order_sn: str,
+    payment_success: bool = Query(True, description="是否模擬支付成功"),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """
+    模擬金流支付 API。
+    
+    業務邏輯流程：
+    1. 查詢 PostgreSQL 中是否存在該 `order_sn` 的訂單。若無，回傳 404 (說明訂單尚未由背景 Worker 寫入或不存在)。
+    2. 檢查訂單狀態是否為 PENDING。若非 PENDING (例如已是 PAID 或 CANCELLED)，回傳 400。
+    3. 若支付成功：
+       - 更新訂單狀態為 PAID。
+       - commit。
+    4. 若支付失敗 / 取消：
+       - 更新訂單狀態為 CANCELLED。
+       - **釋放 PostgreSQL 實體庫存**：原子性更新 `Product` 庫存 (stock = stock + quantity)。
+       - **釋放 Redis 快取庫存**：調用 `redis_service.client.incrby` 將預扣的快取庫存加回，防止超賣造成的少賣。
+       - commit。
+    5. 回傳更新後的訂單資訊。
+    """
+    # 1. 查詢訂單與商品關聯
+    stmt = select(Order).where(Order.order_sn == order_sn)
+    order = (await db.execute(stmt)).scalar_one_or_none()
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="訂單不存在或還在排隊處理中，請稍候重試"
+        )
+        
+    if order.status != OrderStatus.PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"訂單目前狀態為 {order.status.value}，無法進行付款"
+        )
+        
+    if payment_success:
+        order.status = OrderStatus.PAID
+        message = "訂單付款成功，廚房製作中"
+    else:
+        order.status = OrderStatus.CANCELLED
+        message = "訂單付款失敗或手動取消，庫存已釋放"
+        
+        # 4.1 釋放 PostgreSQL 實體庫存 (原子更新)
+        update_stmt = (
+            update(Product)
+            .where(Product.id == order.product_id)
+            .values(stock=Product.stock + order.quantity)
+        )
+        await db.execute(update_stmt)
+        
+        # 4.2 釋放 Redis 快取庫存 (若 Redis 連線可用)
+        if redis_service.client:
+            product_key = f"product:stock:{order.product_id}"
+            await redis_service.client.incrby(product_key, order.quantity)
+            
+    await db.commit()
+    await db.refresh(order)
+    
+    return OrderResponse(
+        order_sn=order.order_sn,
+        status=order.status,
+        price=order.price,
+        total_amount=order.total_amount,
+        message=message
+    )

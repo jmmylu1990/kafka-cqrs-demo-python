@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.product import Product
+from app.models.order import Order, OrderStatus
 
 @pytest.mark.asyncio
 async def test_health_check_api(client: AsyncClient):
@@ -146,4 +147,127 @@ async def test_create_order_product_not_found(client: AsyncClient):
     assert response.status_code == 404
     data = response.json()
     assert "商品不存在" in data["detail"]
+
+@pytest.mark.asyncio
+async def test_pay_order_success(client: AsyncClient, db_session: AsyncSession):
+    """
+    測試支付成功流程，確認訂單狀態變更為 PAID。
+    """
+    product = Product(
+        name="限量和牛堡",
+        price=Decimal("299.00"),
+        stock=8
+    )
+    db_session.add(product)
+    await db_session.commit()
+
+    order = Order(
+        order_sn="ORD-PAY-SUCCESS-777",
+        product_id=product.id,
+        quantity=2,
+        price=Decimal("299.00"),
+        total_amount=Decimal("598.00"),
+        status=OrderStatus.PENDING
+    )
+    db_session.add(order)
+    await db_session.commit()
+
+    response = await client.post(f"/orders/{order.order_sn}/pay?payment_success=true")
+    assert response.status_code == 200
+    
+    data = response.json()
+    assert data["status"] == "PAID"
+    assert "付款成功" in data["message"]
+    
+    # 驗證資料庫狀態已更新
+    await db_session.refresh(order)
+    assert order.status == OrderStatus.PAID
+
+@pytest.mark.asyncio
+async def test_pay_order_failed_and_rollback(client: AsyncClient, db_session: AsyncSession):
+    """
+    測試支付失敗/取消流程，驗證：
+    1. 訂單狀態變更為 CANCELLED。
+    2. PostgreSQL 實體庫存正確回滾。
+    3. Redis 快取庫存正確被加回 (incrby)。
+    """
+    product = Product(
+        name="限量和牛堡",
+        price=Decimal("299.00"),
+        stock=8  # 原庫存
+    )
+    db_session.add(product)
+    await db_session.commit()
+
+    order = Order(
+        order_sn="ORD-PAY-FAILED-555",
+        product_id=product.id,
+        quantity=2,
+        price=Decimal("299.00"),
+        total_amount=Decimal("598.00"),
+        status=OrderStatus.PENDING
+    )
+    db_session.add(order)
+    await db_session.commit()
+
+    with patch("app.api.endpoints.orders.redis_service") as mock_redis:
+        mock_redis.client = AsyncMock()
+        mock_redis.client.incrby = AsyncMock(return_value=10)
+
+        response = await client.post(f"/orders/{order.order_sn}/pay?payment_success=false")
+        assert response.status_code == 200
+        
+        data = response.json()
+        assert data["status"] == "CANCELLED"
+        assert "付款失敗" in data["message"]
+        
+        # 驗證資料庫訂單狀態為 CANCELLED
+        await db_session.refresh(order)
+        assert order.status == OrderStatus.CANCELLED
+        
+        # 驗證 PostgreSQL 實體庫存已回滾 (8 + 2 = 10)
+        await db_session.refresh(product)
+        assert product.stock == 10
+        
+        # 驗證 Redis 快取釋放被正確呼叫
+        mock_redis.client.incrby.assert_called_once_with(
+            f"product:stock:{product.id}", 2
+        )
+
+@pytest.mark.asyncio
+async def test_pay_order_not_found_or_invalid_status(client: AsyncClient, db_session: AsyncSession):
+    """
+    測試異常流程：
+    1. 訂單不存在時，回傳 404。
+    2. 訂單非 PENDING 狀態時，回傳 400。
+    """
+    # 測試一：不存在的訂單
+    response = await client.post("/orders/ORD-NONEXISTENT/pay?payment_success=true")
+    assert response.status_code == 404
+    assert "訂單不存在" in response.json()["detail"]
+
+    # 測試二：非 PENDING 的訂單
+    product = Product(
+        name="限量和牛堡",
+        price=Decimal("299.00"),
+        stock=8
+    )
+    db_session.add(product)
+    await db_session.commit()
+
+    order = Order(
+        order_sn="ORD-PAY-INVALID-STATUS-111",
+        product_id=product.id,
+        quantity=2,
+        price=Decimal("299.00"),
+        total_amount=Decimal("598.00"),
+        status=OrderStatus.PAID  # 已付款狀態
+    )
+    db_session.add(order)
+    await db_session.commit()
+
+    response = await client.post(f"/orders/{order.order_sn}/pay?payment_success=true")
+    assert response.status_code == 400
+    assert "無法進行付款" in response.json()["detail"]
+
 
