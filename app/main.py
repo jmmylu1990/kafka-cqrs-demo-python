@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from app.config import settings
 from app.api.router import api_router
 from app.services import redis_service, kafka_service
+from app.services.worker import order_consumer_worker
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -10,7 +11,7 @@ async def lifespan(app: FastAPI):
     FastAPI 生命週期 (Lifespan) 管理器。
     
     負責管理整個應用程式級別的共享連線資源 (Connection Pools)：
-    - Startup: 啟動 Redis 連線池並向其註冊 Lua 腳本、開啟 AIOKafka 生產者連線。
+    - Startup: 啟動 Redis 連線池並向其註冊 Lua 腳本、開啟 AIOKafka 生產者連線、啟動背景訂單 Consumer Worker。
     - Shutdown: 確保釋放所有連線 Socket，防止連線洩漏與資源耗盡。
     """
     # ------------------ 啟動階段 (Startup) ------------------
@@ -23,13 +24,19 @@ async def lifespan(app: FastAPI):
         topic=settings.KAFKA_TOPIC
     )
     
+    # 3. 啟動背景訂單 Consumer Worker
+    await order_consumer_worker.start()
+    
     yield  # 應用程式在此時點開始對外提供服務，接收 API 請求
     
     # ------------------ 關閉階段 (Shutdown) ------------------
-    # 1. 安全關閉 Redis 連線池
+    # 1. 停止背景訂單 Consumer Worker
+    await order_consumer_worker.stop()
+    
+    # 2. 安全關閉 Redis 連線池
     await redis_service.close()
     
-    # 2. 安全關閉 Kafka 生產者連線
+    # 3. 安全關閉 Kafka 生產者連線
     await kafka_service.close()
 
 app = FastAPI(
