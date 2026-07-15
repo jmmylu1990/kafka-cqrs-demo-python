@@ -9,6 +9,7 @@ from sqlalchemy import select, update
 from app.db.session import get_db_session
 from app.models.product import Product
 from app.models.order import Order, OrderStatus
+from app.models.outbox import OutboxEvent
 from app.schemas.order import OrderCreate, OrderResponse
 from app.services.redis_service import redis_service
 from app.services.kafka_service import kafka_service
@@ -93,6 +94,7 @@ async def create_order(
     order_sn = f"ORD-{timestamp}-{unique_suffix}"
     
     # 4. 發送點單事件到 Kafka 主題中進行削峰填谷
+    message = "點單已受理，正在排隊處理中"
     try:
         await kafka_service.send_order_event(
             order_sn=order_sn,
@@ -102,15 +104,37 @@ async def create_order(
             price=price,
             total_amount=total_amount
         )
-    except Exception as e:
-        logger.error(f"發送訂單事件至 Kafka 失敗: {e}，開始進行 Redis 預扣庫存補償釋放。商品 ID: {product_id}")
-        # 補償機制：回退 Redis 中已扣減的庫存，避免少賣
-        product_key = f"product:stock:{product_id}"
-        await redis_service.client.incrby(product_key, quantity)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"發送訂單事件失敗，庫存已釋放回退: {str(e)}"
+    except Exception as kafka_error:
+        logger.warning(
+            f"發送訂單事件至 Kafka 失敗: {kafka_error}，"
+            f"啟用降級機制，寫入本地 Outbox 暫存表。商品 ID: {product_id}"
         )
+        # 降級處理：同步寫入 PostgreSQL 的 outbox_events 暫存表，狀態為 PENDING
+        try:
+            outbox_event = OutboxEvent(
+                order_sn=order_sn,
+                product_id=product_id,
+                quantity=quantity,
+                price=price,
+                total_amount=total_amount,
+                channel=order_in.channel.value,
+                status="PENDING"
+            )
+            db.add(outbox_event)
+            await db.commit()
+            message = "點單已受理 (系統繁忙，排隊處理可能稍有延遲)"
+        except Exception as db_error:
+            # 最底線防禦：若資料庫也寫不進去（極端崩潰），才執行 Redis 快取補償回退
+            logger.critical(
+                f"本地降級寫入 Outbox 失敗: {db_error}，"
+                f"開始進行 Redis 預扣庫存補償釋放。"
+            )
+            product_key = f"product:stock:{product_id}"
+            await redis_service.client.incrby(product_key, quantity)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="發送點單與本地降級皆失敗，服務暫時不可用，庫存已釋放"
+            )
         
     # 5. 回傳接單成功響應 (PENDING)
     return OrderResponse(
@@ -118,7 +142,7 @@ async def create_order(
         status=OrderStatus.PENDING,
         price=price,
         total_amount=total_amount,
-        message="點單已受理，正在排隊處理中"
+        message=message
     )
 
 @router.post(

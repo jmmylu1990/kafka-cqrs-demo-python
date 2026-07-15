@@ -5,6 +5,7 @@ from app.api.router import api_router
 from app.services import redis_service, kafka_service
 from app.services.worker import order_consumer_worker
 from app.services.reconciliation import stock_reconciliation_worker
+from app.services.outbox_publisher import outbox_publisher_worker
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -12,7 +13,7 @@ async def lifespan(app: FastAPI):
     FastAPI 生命週期 (Lifespan) 管理器。
     
     負責管理整個應用程式級別的共享連線資源 (Connection Pools)：
-    - Startup: 啟動 Redis、Kafka 生產者、背景訂單 Consumer Worker、以及背景定期對帳任務。
+    - Startup: 啟動 Redis、Kafka 生產者、背景訂單 Consumer Worker、背景定期對帳任務與 Outbox 重發器。
     - Shutdown: 確保釋放所有連線 Socket，防止連線洩漏與資源耗盡。
     """
     # ------------------ 啟動階段 (Startup) ------------------
@@ -31,19 +32,25 @@ async def lifespan(app: FastAPI):
     # 4. 啟動背景定期對帳與自動庫存補償任務 (本機設定為 30 秒執行一次)
     await stock_reconciliation_worker.start(interval_seconds=30)
     
+    # 5. 啟動本地 Outbox 重發發送器 (每 5 秒掃描重送一次)
+    await outbox_publisher_worker.start(interval_seconds=5)
+    
     yield  # 應用程式在此時點開始對外提供服務，接收 API 請求
     
     # ------------------ 關閉階段 (Shutdown) ------------------
-    # 1. 停止背景定期對帳與自動庫存補償任務
+    # 1. 停止本地 Outbox 重發發送器
+    await outbox_publisher_worker.stop()
+    
+    # 2. 停止背景定期對帳與自動庫存補償任務
     await stock_reconciliation_worker.stop()
     
-    # 2. 停止背景訂單 Consumer Worker
+    # 3. 停止背景訂單 Consumer Worker
     await order_consumer_worker.stop()
     
-    # 3. 安全關閉 Redis 連線池
+    # 4. 安全關閉 Redis 連線池
     await redis_service.close()
     
-    # 4. 安全關閉 Kafka 生產者連線
+    # 5. 安全關閉 Kafka 生產者連線
     await kafka_service.close()
 
 app = FastAPI(
