@@ -45,18 +45,51 @@ services:
     container_name: flash_sale_kafka
     ports:
       - "9092:9092"
+      - "9094:9094" # 用於 Docker 外的本機 (localhost) 連線通道
     environment:
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      # 配置雙監聽器 (Multi-Listeners)：
+      # - INTERNAL: 供 Docker 內部的 app 容器互相連線 (監聽 9092)
+      # - EXTERNAL: 供 Docker 外部本機運行 (如 pytest) 連線使用 (監聽 9094)
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
       KAFKA_CREATE_TOPICS: "order_events:1:1"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
     depends_on:
       - zookeeper
     healthcheck:
+      # 利用 nc 檢查內部監聽埠 9092 是否就緒
       test: ["CMD-SHELL", "nc -z localhost 9092"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: flash_sale_app
+    ports:
+      - "8000:8000"
+    environment:
+      # 覆寫連線 Host 名稱指向 Docker 內網主機
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgrespassword@postgres:5432/flash_sale_db
+      - TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgrespassword@postgres:5432/test_flash_sale_db
+      - REDIS_URL=redis://redis:6379/0  # 注意：在內網使用 redis 預設 6379 埠
+      - KAFKA_BOOTSTRAP_SERVERS=["kafka:9092"]
+      - APP_NAME=FlashSaleAPI
+      - DEBUG=True
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
 
 volumes:
   postgres_data:
