@@ -4,6 +4,7 @@ from sqlalchemy import select
 from app.db.session import async_session_maker
 from app.models.outbox import OutboxEvent
 from app.services.kafka_service import kafka_service
+from app.services.metrics import OUTBOX_PENDING_GAUGE
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,9 @@ class OutboxPublisherWorker:
             # 1. 撈出所有狀態為 PENDING 的事件 (依建立時間排序)
             stmt = select(OutboxEvent).where(OutboxEvent.status == "PENDING").order_by(OutboxEvent.created_at)
             pending_events = (await db.execute(stmt)).scalars().all()
+
+            # 更新 Outbox 堆積指標
+            OUTBOX_PENDING_GAUGE.set(len(pending_events))
 
             if not pending_events:
                 return

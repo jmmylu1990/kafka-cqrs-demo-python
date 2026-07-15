@@ -13,6 +13,7 @@ from app.models.outbox import OutboxEvent
 from app.schemas.order import OrderCreate, OrderResponse
 from app.services.redis_service import redis_service
 from app.services.kafka_service import kafka_service
+from app.services.metrics import REDIS_STOCK_GAUGE, ORDERS_COUNT_TOTAL
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -87,7 +88,8 @@ async def create_order(
             detail="Redis 庫存快取初始化失敗"
         )
         
-    # 3. 預扣成功，生成唯一訂單序號
+    # 3. 預扣成功，更新 Redis 庫存指標，並生成唯一訂單序號
+    REDIS_STOCK_GAUGE.labels(product_id=product_id).set(result)
     # 格式：ORD-時戳-UUID後8碼
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     unique_suffix = uuid.uuid4().hex[:8].upper()
@@ -130,7 +132,8 @@ async def create_order(
                 f"開始進行 Redis 預扣庫存補償釋放。"
             )
             product_key = f"product:stock:{product_id}"
-            await redis_service.client.incrby(product_key, quantity)
+            new_redis_stock = await redis_service.client.incrby(product_key, quantity)
+            REDIS_STOCK_GAUGE.labels(product_id=product_id).set(new_redis_stock)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="發送點單與本地降級皆失敗，服務暫時不可用，庫存已釋放"
@@ -179,6 +182,7 @@ async def initialize_product_stock(
     # 將庫存鍵值設定至 Redis
     redis_key = f"product:stock:{product_id}"
     await redis_service.client.set(redis_key, stock)
+    REDIS_STOCK_GAUGE.labels(product_id=product_id).set(stock)
     
     return {
         "message": f"成功初始化商品快取庫存 [ID: {product_id}]",
@@ -230,9 +234,11 @@ async def pay_order(
     if payment_success:
         order.status = OrderStatus.PAID
         message = "訂單付款成功，廚房製作中"
+        ORDERS_COUNT_TOTAL.labels(status="PAID").inc()
     else:
         order.status = OrderStatus.CANCELLED
         message = "訂單付款失敗或手動取消，庫存已釋放"
+        ORDERS_COUNT_TOTAL.labels(status="CANCELLED").inc()
         
         # 4.1 釋放 PostgreSQL 實體庫存 (原子更新)
         update_stmt = (
@@ -245,7 +251,8 @@ async def pay_order(
         # 4.2 釋放 Redis 快取庫存 (若 Redis 連線可用)
         if redis_service.client:
             product_key = f"product:stock:{order.product_id}"
-            await redis_service.client.incrby(product_key, order.quantity)
+            new_redis_stock = await redis_service.client.incrby(product_key, order.quantity)
+            REDIS_STOCK_GAUGE.labels(product_id=order.product_id).set(new_redis_stock)
             
     await db.commit()
     await db.refresh(order)

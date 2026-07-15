@@ -6,6 +6,7 @@ from app.services import redis_service, kafka_service
 from app.services.worker import order_consumer_worker
 from app.services.reconciliation import stock_reconciliation_worker
 from app.services.outbox_publisher import outbox_publisher_worker
+from prometheus_fastapi_instrumentator import Instrumentator
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -62,3 +63,6 @@ app = FastAPI(
 
 # 掛載主要路由
 app.include_router(api_router)
+
+# 初始化與掛載 Prometheus FastAPI 收集器，並曝露 /metrics 端點
+Instrumentator().instrument(app).expose(app)

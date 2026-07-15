@@ -4,6 +4,7 @@ from sqlalchemy import select
 from app.db.session import async_session_maker
 from app.models.product import Product
 from app.services.redis_service import redis_service
+from app.services.metrics import REDIS_STOCK_GAUGE
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,9 @@ class StockReconciliationWorker:
 
                 redis_stock = int(redis_stock)
                 db_stock = product.stock
+                
+                # 更新 Redis 庫存監控指標
+                REDIS_STOCK_GAUGE.labels(product_id=product.id).set(redis_stock)
 
                 # 3. 進行對帳比對
                 if redis_stock != db_stock:
@@ -95,6 +99,7 @@ class StockReconciliationWorker:
                     
                     # 4. 以 PostgreSQL 為主進行快取資料修正覆寫
                     await redis_service.client.set(redis_key, db_stock)
+                    REDIS_STOCK_GAUGE.labels(product_id=product.id).set(db_stock)
                     logger.info(f"✅ 商品 ID: {product.id} 快取庫存已成功補償修正為 {db_stock}。")
 
 # 全域單例對帳服務物件

@@ -12,6 +12,7 @@ from app.config import settings
 from app.db.session import async_session_maker
 from app.models.product import Product
 from app.models.order import Order, OrderChannel, OrderStatus
+from app.services.metrics import ORDERS_COUNT_TOTAL
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,7 @@ class OrderConsumerWorker:
                     )
                     db.add(new_order)
                     await db.commit()
+                    ORDERS_COUNT_TOTAL.labels(status="CANCELLED").inc()
                     return
 
                 # 3. 庫存扣減成功，寫入訂單資料表 (狀態預設為 PENDING，後續由金流模組更新)
@@ -145,6 +147,7 @@ class OrderConsumerWorker:
                 db.add(new_order)
                 await db.commit()
                 logger.info(f"訂單非同步寫入成功 [order_sn: {order_sn}]")
+                ORDERS_COUNT_TOTAL.labels(status="PENDING").inc()
                 
             except IntegrityError:
                 # 3.1 唯一約束底線防線：捕獲併發產生的唯一鍵衝突，自動回滾整個交易

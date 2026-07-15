@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 2s       # 降低抓取間隔（預設 15s），能更即時地呈現秒殺搶購瞬間的庫存與 QPS 波動
+  evaluation_interval: 2s
+
+scrape_configs:
+  - job_name: "flash_sale_app"
+    metrics_path: "/metrics"
+    static_configs:
+      - targets: ["app:8000"] # 抓取 Docker 內網中 app 服務的指標
