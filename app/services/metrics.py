@@ -1,7 +1,7 @@
 from prometheus_client import Gauge, Counter
 
 # ==========================================
-# 📊 自訂 Prometheus 監控指標
+# 自訂 Prometheus 監控指標
 # ==========================================
 
 # 1. Redis 快取庫存 Gauge

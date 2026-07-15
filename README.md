@@ -11,30 +11,34 @@
 ```mermaid
 graph TD
     User([使用者 / Locust 壓測客戶端]) -->|1. 建立訂單| API[FastAPI Web API]
-    API -->|2. Lua 腳本原子預扣| Redis[(Redis 快取庫存 :6380)]
+    API -->|呼叫| Service[OrderService 業務服務層]
     
     subgraph 搶購快線 (正常通道)
-        API -->|3.1 發送接單事件| Kafka[Kafka 訊息佇列 :9094]
+        Service -->|2. Lua 腳本預扣| Redis[(Redis 快取庫存 :6380)]
+        Service -->|3.1 發送接單事件| Kafka[Kafka 訊息佇列 :9094]
         Kafka -->|4. 訂閱事件| Worker[Order Consumer Worker]
-        Worker -->|5.1 原子扣減實體庫存| PostgreSQL[(PostgreSQL 實體資料庫 :5432)]
-        Worker -->|5.2 寫入 PENDING 訂單| PostgreSQL
+        Worker -->|委託事件落庫| Service
+        Service -->|5.1 原子扣減實體庫存| PostgreSQL[(PostgreSQL 實體資料庫 :5432)]
+        Service -->|5.2 寫入 PENDING 訂單| PostgreSQL
     end
     
     subgraph 容錯降級 (Kafka 斷線通道)
-        API -.->|3.2 拋出異常降級| OutboxDB[PostgreSQL outbox_events 暫存表]
-        Publisher[Outbox Publisher Worker] -->|每 5 秒撈取 PENDING| OutboxDB
-        Publisher -->|嘗試重發事件| Kafka
-        Publisher -.->|失敗達 5 次轉入死信| DLQ[FAILED_DEAD 狀態 - 需人工介入]
+        Service -.->|3.2 拋出異常降級| OutboxDB[PostgreSQL outbox_events 暫存表]
+        Publisher[Outbox Publisher Worker] -->|定期重發| Service
+        Service -->|嘗試重送| Kafka
+        Service -.->|失敗達 5 次轉入死信| DLQ[FAILED_DEAD 狀態]
     end
 
     subgraph 庫存防護與對帳
-        Reconciler[Reconciliation Worker] -->|每 30 秒定期比對庫存| PostgreSQL
-        Reconciler -->|同步覆寫修正偏差| Redis
+        Reconciler[Reconciliation Worker] -->|定期對帳| Service
+        Service -->|比對實體庫存| PostgreSQL
+        Service -->|同步修正偏差| Redis
     end
 
     subgraph 指標監控與可視化
         API -->|Expose /metrics| Prometheus[(Prometheus :9090)]
         Prometheus -->|定期拉取指標| Grafana[(Grafana 儀表板 :3000)]
+        Service -.->|更新自訂指標| Prometheus
     end
 ```
 

@@ -35,7 +35,7 @@ def mock_worker_db_session(db_session: AsyncSession):
     自動套用到本檔案中的所有測試案例。
     將 worker 內部的資料庫連線工廠替換為 MockSessionContext。
     """
-    with patch("app.services.worker.async_session_maker", return_value=MockSessionContext(db_session)):
+    with patch("app.services.order_service.async_session_maker", return_value=MockSessionContext(db_session)):
         yield
 
 # ------------------------------------------------------------------------------

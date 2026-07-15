@@ -15,7 +15,7 @@ async def verify_perf_consistency():
     r = redis.Redis(host="localhost", port=6380, db=0, decode_responses=True)
     redis_stock = r.get("product:stock:1")
     if redis_stock is None:
-        print("❌ Redis 中無商品 1 的庫存紀錄")
+        print("[錯誤] Redis 中無商品 1 的庫存紀錄")
         return
     redis_stock = int(redis_stock)
     
@@ -46,7 +46,7 @@ async def verify_perf_consistency():
     pg_deducted = 1000 - product.stock
 
     print("\n==============================================")
-    print("           📊 壓測結果對帳報告 📊")
+    print("           壓測結果對帳報告")
     print("==============================================")
     print(f"商品原始上架庫存  : 1000")
     print(f"Redis 剩餘快取庫存: {redis_stock}")
@@ -62,10 +62,10 @@ async def verify_perf_consistency():
     
     # 一致性檢查
     if redis_deducted == pg_deducted == success_quantity:
-        print("✅ 一致性驗證：成功！快取扣減、實體扣減與訂單加總 100% 一致。")
-        print("🎉 系統防禦成功：在高併發下無任何超賣 (Overselling) 與漏賣！")
+        print("[成功] 一致性驗證：成功！快取扣減、實體扣減與訂單加總 100% 一致。")
+        print("系統防禦成功：在高併發下無任何超賣 (Overselling) 與漏賣！")
     else:
-        print("❌ 一致性驗證：失敗！快取、實體庫存與訂單數不匹配，請檢查併發衝突處理！")
+        print("[失敗] 一致性驗證：失敗！快取、實體庫存與訂單數不匹配，請檢查併發衝突處理！")
     print("==============================================")
 
 if __name__ == "__main__":

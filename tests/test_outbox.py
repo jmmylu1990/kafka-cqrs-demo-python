@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.product import Product
 from app.models.outbox import OutboxEvent
 from app.services.outbox_publisher import outbox_publisher_worker
+from app.services.order_service import order_service
 
 # ------------------------------------------------------------------------------
 # 測試輔助工具：模擬 Session 內容管理器 (確保 Worker 與測試執行在同一個交易連線中)
@@ -27,7 +28,7 @@ def mock_outbox_db_session(db_session: AsyncSession):
     """
     自動替換 outbox_publisher 內部的資料庫連線，使測試能共享同一 Transaction。
     """
-    with patch("app.services.outbox_publisher.async_session_maker", return_value=MockSessionContext(db_session)):
+    with patch("app.services.order_service.async_session_maker", return_value=MockSessionContext(db_session)):
         yield
 
 
@@ -61,8 +62,8 @@ async def test_orders_api_fallback_to_outbox(client: AsyncClient, db_session: As
     }
 
     # 2. Mock Redis 與 Kafka：模擬 Kafka 拋出連線例外
-    with patch("app.api.endpoints.orders.redis_service") as mock_redis, \
-         patch("app.api.endpoints.orders.kafka_service") as mock_kafka:
+    with patch.object(order_service, "redis_service") as mock_redis, \
+         patch.object(order_service, "kafka_service") as mock_kafka:
         
         mock_redis.pre_deduct_stock = AsyncMock(return_value=0)  # 扣減成功
         mock_redis.client = AsyncMock()
@@ -116,7 +117,7 @@ async def test_outbox_publisher_success(db_session: AsyncSession):
     await db_session.commit()
 
     # 2. Mock Kafka 服務，模擬發送成功
-    with patch("app.services.outbox_publisher.kafka_service") as mock_kafka:
+    with patch.object(order_service, "kafka_service") as mock_kafka:
         mock_kafka.send_order_event = AsyncMock()
 
         # 3. 執行重發任務
@@ -162,7 +163,7 @@ async def test_outbox_publisher_retry_limit_dlq(db_session: AsyncSession):
     await db_session.commit()
 
     # 2. Mock Kafka 服務，模擬發送持續失敗
-    with patch("app.services.outbox_publisher.kafka_service") as mock_kafka:
+    with patch.object(order_service, "kafka_service") as mock_kafka:
         mock_kafka.send_order_event = AsyncMock(side_effect=Exception("Broker unavailable"))
 
         # 3. 執行重發任務

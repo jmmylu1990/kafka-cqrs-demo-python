@@ -5,6 +5,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.product import Product
 from app.models.order import Order, OrderStatus
+from app.services.order_service import order_service
 
 @pytest.mark.asyncio
 async def test_health_check_api(client: AsyncClient):
@@ -39,8 +40,8 @@ async def test_create_order_success(client: AsyncClient, db_session: AsyncSessio
     await db_session.commit()
 
     # 2. Mock Redis 與 Kafka 服務
-    with patch("app.api.endpoints.orders.redis_service") as mock_redis, \
-         patch("app.api.endpoints.orders.kafka_service") as mock_kafka:
+    with patch.object(order_service, "redis_service") as mock_redis, \
+         patch.object(order_service, "kafka_service") as mock_kafka:
          
         mock_redis.pre_deduct_stock = AsyncMock(return_value=1)
         mock_kafka.send_order_event = AsyncMock()
@@ -82,8 +83,8 @@ async def test_create_order_redis_not_initialized(client: AsyncClient, db_sessio
     db_session.add(product)
     await db_session.commit()
 
-    with patch("app.api.endpoints.orders.redis_service") as mock_redis, \
-         patch("app.api.endpoints.orders.kafka_service") as mock_kafka:
+    with patch.object(order_service, "redis_service") as mock_redis, \
+         patch.object(order_service, "kafka_service") as mock_kafka:
          
         # 模擬第一次預扣回傳 -1 (未初始化)，第二次重試回傳 1 (扣減成功)
         mock_redis.pre_deduct_stock = AsyncMock(side_effect=[-1, 1])
@@ -119,7 +120,7 @@ async def test_create_order_insufficient_stock(client: AsyncClient, db_session: 
     db_session.add(product)
     await db_session.commit()
 
-    with patch("app.api.endpoints.orders.redis_service") as mock_redis:
+    with patch.object(order_service, "redis_service") as mock_redis:
         mock_redis.pre_deduct_stock = AsyncMock(return_value=-2)
 
         payload = {
@@ -210,7 +211,7 @@ async def test_pay_order_failed_and_rollback(client: AsyncClient, db_session: As
     db_session.add(order)
     await db_session.commit()
 
-    with patch("app.api.endpoints.orders.redis_service") as mock_redis:
+    with patch.object(order_service, "redis_service") as mock_redis:
         mock_redis.client = AsyncMock()
         mock_redis.client.incrby = AsyncMock(return_value=10)
 

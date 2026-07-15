@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.product import Product
 from app.services.reconciliation import stock_reconciliation_worker
+from app.services.order_service import order_service
 
 # ------------------------------------------------------------------------------
 # 測試輔助工具：模擬 Session 內容管理器 (與 Worker 測試相同，保持連線在同一個交易中)
@@ -25,7 +26,7 @@ def mock_reconciliation_db_session(db_session: AsyncSession):
     自動套用到本檔案中的所有測試案例。
     將對帳 Worker 內部的資料庫連線工廠替換為 MockSessionContext。
     """
-    with patch("app.services.reconciliation.async_session_maker", return_value=MockSessionContext(db_session)):
+    with patch("app.services.order_service.async_session_maker", return_value=MockSessionContext(db_session)):
         yield
 
 # ------------------------------------------------------------------------------
@@ -48,7 +49,7 @@ async def test_reconciliation_no_action_when_consistent(db_session: AsyncSession
     await db_session.flush()
 
     # 2. Mock Redis 服務：模擬回傳快取庫存 = 10 (與 DB 一致)
-    with patch("app.services.reconciliation.redis_service") as mock_redis:
+    with patch.object(order_service, "redis_service") as mock_redis:
         mock_redis.client = AsyncMock()
         mock_redis.client.get = AsyncMock(return_value="10")
         mock_redis.client.set = AsyncMock()
@@ -78,7 +79,7 @@ async def test_reconciliation_auto_correct_mismatch(db_session: AsyncSession):
     await db_session.flush()
 
     # 2. Mock Redis 服務：模擬回傳快取偏低為 5
-    with patch("app.services.reconciliation.redis_service") as mock_redis:
+    with patch.object(order_service, "redis_service") as mock_redis:
         mock_redis.client = AsyncMock()
         mock_redis.client.get = AsyncMock(return_value="5")
         mock_redis.client.set = AsyncMock()
@@ -109,7 +110,7 @@ async def test_reconciliation_skip_when_redis_key_not_exists(db_session: AsyncSe
     await db_session.flush()
 
     # 2. Mock Redis 服務：模擬 Key 不存在 (回傳 None)
-    with patch("app.services.reconciliation.redis_service") as mock_redis:
+    with patch.object(order_service, "redis_service") as mock_redis:
         mock_redis.client = AsyncMock()
         mock_redis.client.get = AsyncMock(return_value=None)
         mock_redis.client.set = AsyncMock()
